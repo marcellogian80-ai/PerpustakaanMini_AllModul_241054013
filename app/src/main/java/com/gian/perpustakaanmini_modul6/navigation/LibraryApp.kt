@@ -1,14 +1,23 @@
 package com.gian.perpustakaanmini_modul6.navigation
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -23,6 +32,7 @@ import androidx.navigation.navArgument
 import com.gian.perpustakaanmini_modul6.data.BookRepository
 import com.gian.perpustakaanmini_modul6.data.local.LibraryDatabase
 import com.gian.perpustakaanmini_modul6.data.remote.RemoteCatalogRepository
+import com.gian.perpustakaanmini_modul6.notifications.LibraryNotifier
 import com.gian.perpustakaanmini_modul6.ui.theme.BookDetailScreen
 import com.gian.perpustakaanmini_modul6.ui.theme.BookFormScreen
 import com.gian.perpustakaanmini_modul6.ui.theme.BookListScreen
@@ -34,6 +44,7 @@ import com.gian.perpustakaanmini_modul6.viewmodel.LibraryViewModel
 import com.gian.perpustakaanmini_modul6.viewmodel.LibraryViewModelFactory
 import com.gian.perpustakaanmini_modul6.viewmodel.OnlineCatalogViewModel
 import com.gian.perpustakaanmini_modul6.viewmodel.OnlineCatalogViewModelFactory
+import kotlinx.coroutines.launch
 
 private const val HOME = "home"
 private const val CATALOG = "catalog"
@@ -54,14 +65,15 @@ private val mainTabs = listOf(
 
 @Composable
 fun LibraryApp() {
-    val appContext = LocalContext.current.applicationContext
+    val context = LocalContext.current
+    val appContext = context.applicationContext
+
     val repository = remember(appContext) {
         BookRepository(LibraryDatabase.getInstance(appContext).bookDao())
     }
     val vm: LibraryViewModel = viewModel(factory = LibraryViewModelFactory(repository))
     val state by vm.uiState.collectAsStateWithLifecycle()
 
-    // MODUL 6
     val remoteRepository = remember { RemoteCatalogRepository.create() }
     val onlineVm: OnlineCatalogViewModel = viewModel(
         factory = OnlineCatalogViewModelFactory(remoteRepository)
@@ -72,6 +84,27 @@ fun LibraryApp() {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
 
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    fun showMessage(message: String) {
+        coroutineScope.launch { snackbarHostState.showSnackbar(message) }
+    }
+
+    var pendingMessage by remember {
+        mutableStateOf<Pair<String, String>?>(null)
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val info = pendingMessage
+        pendingMessage = null
+        if (granted && info != null) {
+            LibraryNotifier.show(context, info.first, info.second)
+        } else if (!granted) {
+            showMessage("Izin notifikasi ditolak; aplikasi tetap berjalan")
+        }
+    }
+
     fun navigateToTab(route: String) {
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
@@ -80,21 +113,33 @@ fun LibraryApp() {
         }
     }
 
+    fun notifyOrRequest(title: String, message: String) {
+        if (LibraryNotifier.hasPermission(context)) {
+            LibraryNotifier.show(context, title, message)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pendingMessage = title to message
+            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     MaterialTheme {
-        Scaffold(bottomBar = {
-            if (mainTabs.any { it.route == currentRoute }) {
-                NavigationBar {
-                    mainTabs.forEach { tab ->
-                        NavigationBarItem(
-                            selected = currentRoute == tab.route,
-                            onClick = { navigateToTab(tab.route) },
-                            icon = { Text(tab.marker) },
-                            label = { Text(tab.label) }
-                        )
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                if (mainTabs.any { it.route == currentRoute }) {
+                    NavigationBar {
+                        mainTabs.forEach { tab ->
+                            NavigationBarItem(
+                                selected = currentRoute == tab.route,
+                                onClick = { navigateToTab(tab.route) },
+                                icon = { Text(tab.marker) },
+                                label = { Text(tab.label) }
+                            )
+                        }
                     }
                 }
             }
-        }) { innerPadding ->
+        ) { innerPadding ->
             NavHost(
                 navController = navController,
                 startDestination = HOME,
@@ -106,7 +151,14 @@ fun LibraryApp() {
                         totalFavorites = state.favoriteBooks.size,
                         onOpenCatalog = { navigateToTab(CATALOG) },
                         onAddBook = { navController.navigate("form") },
-                        onSeedDemo = { vm.loadDemoBooks() }
+                        onSeedDemo = { vm.loadDemoBooks() },
+                        onTestNotification = {
+                            notifyOrRequest(
+                                "Demo Perpustakaan",
+                                "Notifikasi lokal sudah aktif"
+                            )
+                            showMessage("Perintah notifikasi diproses")
+                        }
                     )
                 }
 
@@ -130,7 +182,6 @@ fun LibraryApp() {
                     )
                 }
 
-                // MODUL 6: daftar dan detail online
                 composable(ONLINE) {
                     OnlineCatalogScreen(
                         state = onlineState,
@@ -164,7 +215,16 @@ fun LibraryApp() {
                         isFavorite = book != null && book.id in state.favoriteIds,
                         onBack = { navController.popBackStack() },
                         onEdit = { navController.navigate("form?bookId=$it") },
-                        onDelete = { vm.deleteBook(it); navController.popBackStack() },
+                        onDelete = { id ->
+                            vm.deleteBookWithResult(
+                                id,
+                                onSuccess = {
+                                    navController.popBackStack()
+                                    showMessage("Buku berhasil dihapus dari Room")
+                                },
+                                onFailure = { showMessage("Gagal menghapus: $it") }
+                            )
+                        },
                         onToggleFavorite = vm::toggleFavorite
                     )
                 }
@@ -184,7 +244,30 @@ fun LibraryApp() {
                     } else {
                         BookFormScreen(
                             book = selected,
-                            onSave = { vm.saveBook(it); navController.popBackStack() },
+                            onSave = { book ->
+                                val isEdit = selected != null
+                                vm.saveBookWithResult(
+                                    book,
+                                    onSuccess = {
+                                        navController.popBackStack()
+                                        val actionMessage = if (isEdit) {
+                                            "Buku ${book.title} berhasil diperbarui"
+                                        } else {
+                                            "Buku baru ${book.title} berhasil ditambahkan"
+                                        }
+                                        val notifTitle = if (isEdit) {
+                                            "Buku Diperbarui"
+                                        } else {
+                                            "Buku Baru Ditambahkan"
+                                        }
+                                        showMessage(actionMessage)
+                                        notifyOrRequest(notifTitle, "Judul buku: ${book.title}")
+                                    },
+                                    onFailure = {
+                                        showMessage("Gagal menyimpan: $it")
+                                    }
+                                )
+                            },
                             onCancel = { navController.popBackStack() }
                         )
                     }
